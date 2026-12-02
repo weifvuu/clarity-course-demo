@@ -57,7 +57,7 @@ def test_rename_persists_and_is_trimmed():
     with client:
         client.cookies.set('session_token', 'owner-token')
         response = client.patch('/api/conversations/7', json={'title': '  Новое имя  '})
-        assert response.status_code == 201
+        assert response.status_code == 200
         assert response.json()['title'] == 'Новое имя'
         assert client.get('/api/conversations/7').json()['title'] == 'Новое имя'
         assert database.conversations[7]['title'] == 'Новое имя'
