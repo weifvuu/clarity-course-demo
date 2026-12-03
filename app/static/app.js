@@ -339,6 +339,7 @@ async function loadConversations() {
 }
 
 async function newConversation() {
+  closeRename();
   if (state.sending) return;
   const conversation = await api("/api/conversations", { method: "POST" });
   state.conversations.unshift(conversation);
@@ -350,6 +351,7 @@ async function newConversation() {
 }
 
 async function openConversation(id) {
+  closeRename();
   if (state.sending) return;
   const conversation = await api(`/api/conversations/${id}`);
   state.activeId = id;
@@ -382,6 +384,46 @@ authForm.addEventListener("submit", async (event) => {
 $("#authSwitch").addEventListener("click", () => setAuthMode(state.mode === "login" ? "register" : "login"));
 $("#newChat").addEventListener("click", newConversation);
 $("#logout").addEventListener("click", async () => { await api("/api/auth/logout", { method: "POST" }); showAuth(); });
+function closeRename() {
+  $("#renameForm").classList.add("hidden");
+  $("#renameChat").classList.remove("hidden");
+  $("#chatTitle").classList.remove("hidden");
+  $("#renameError").textContent = "";
+}
+
+$("#renameChat").addEventListener("click", () => {
+  if (!state.activeId || state.sending) return;
+  const current = state.conversations.find((conversation) => conversation.id === state.activeId);
+  $("#renameInput").value = current?.title || "";
+  $("#renameForm").dataset.conversationId = state.activeId;
+  $("#renameForm").classList.remove("hidden");
+  $("#renameChat").classList.add("hidden");
+  $("#chatTitle").classList.add("hidden");
+  $("#renameInput").focus();
+  $("#renameInput").select();
+});
+$("#cancelRename").addEventListener("click", closeRename);
+$("#renameForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = Number(event.currentTarget.dataset.conversationId);
+  const title = $("#renameInput").value.trim();
+  if (!title || title.length > 60) {
+    $("#renameError").textContent = "Введите название от 1 до 60 символов.";
+    return;
+  }
+  try {
+    const updated = await api(`/api/conversations/${id}`, {
+      method: "PATCH", body: JSON.stringify({ title }),
+    });
+    const item = state.conversations.find((conversation) => conversation.id === id);
+    if (item) item.title = updated.title;
+    if (state.activeId === id) $("#chatTitle").textContent = updated.title;
+    renderConversationList();
+    closeRename();
+  } catch (error) {
+    $("#renameError").textContent = error.message;
+  }
+});
 $("#deleteChat").addEventListener("click", async () => {
   if (!state.activeId || state.sending) return;
   const current = state.conversations.find((conversation) => conversation.id === state.activeId);

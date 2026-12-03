@@ -24,6 +24,10 @@ class Credentials(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class ConversationTitle(BaseModel):
+    title: str = Field(max_length=60)
+
+
 class MessageInput(BaseModel):
     content: str = Field(min_length=1, max_length=10_000)
 
@@ -168,6 +172,22 @@ def create_app(database_url: str | None = None, llm_client: LLMClient | None = N
         result["messages"] = [dict(message) for message in messages]
         return result
 
+    @app.patch("/api/conversations/{conversation_id}")
+    async def rename_conversation(conversation_id: int, payload: ConversationTitle, request: Request, user=Depends(current_user)):
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="Название диалога не может быть пустым")
+        with request.app.state.db.connect() as connection:
+            conversation = connection.execute(
+                """UPDATE clarity_app.conversations SET title = %s
+                   WHERE id = %s AND user_id = %s
+                   RETURNING id, title, created_at, updated_at""",
+                (title, conversation_id, user["id"]),
+            ).fetchone()
+            if not conversation:
+                raise HTTPException(status_code=404, detail="Диалог не найден")
+        return dict(conversation)
+
     @app.delete("/api/conversations/{conversation_id}", status_code=204)
     async def delete_conversation(conversation_id: int, request: Request, user=Depends(current_user)):
         with request.app.state.db.connect() as connection:
@@ -215,7 +235,7 @@ def create_app(database_url: str | None = None, llm_client: LLMClient | None = N
                 "INSERT INTO clarity_app.messages (conversation_id, role, content) VALUES (%s, 'user', %s)",
                 (conversation_id, content),
             )
-            title = " ".join(content.split())[:60] if count == 0 else conversation["title"]
+            title = " ".join(content.split())[:60] if count == 0 and conversation["title"] == "Новый диалог" else conversation["title"]
             connection.execute(
                 "UPDATE clarity_app.conversations SET title = %s, updated_at = %s WHERE id = %s AND user_id = %s",
                 (title, now, conversation_id, user["id"]),

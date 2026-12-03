@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: clarity_test
+          POSTGRES_PASSWORD: clarity_test_password
+          POSTGRES_DB: clarity_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clarity_test -d clarity_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://clarity_test:clarity_test_password@127.0.0.1:5432/clarity_test
+      TEST_DATABASE_URL: postgresql://clarity_test:clarity_test_password@127.0.0.1:5432/clarity_test
+      OPENAI_API_KEY: ''
+      AI_DAILY_LIMIT: '20'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Enable TLS on the isolated test database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          openssl req -new -x509 -nodes -days 1 -subj '/CN=localhost' -keyout /tmp/clarity-server.key -out /tmp/clarity-server.crt
+          docker cp /tmp/clarity-server.key "$POSTGRES_CONTAINER:/var/lib/postgresql/data/server.key"
+          docker cp /tmp/clarity-server.crt "$POSTGRES_CONTAINER:/var/lib/postgresql/data/server.crt"
+          docker exec --user root "$POSTGRES_CONTAINER" chown postgres:postgres /var/lib/postgresql/data/server.key /var/lib/postgresql/data/server.crt
+          docker exec --user root "$POSTGRES_CONTAINER" chmod 600 /var/lib/postgresql/data/server.key
+          docker exec "$POSTGRES_CONTAINER" psql -U clarity_test -d clarity_test -c "ALTER SYSTEM SET ssl = 'on'"
+          docker restart "$POSTGRES_CONTAINER"
+          for attempt in {1..30}; do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U clarity_test -d clarity_test; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Test database did not become ready' >&2
+          exit 1
+
+      - name: Initialize isolated test database
+        run: python init_db.py
+
+      - name: Check FastAPI startup and static files
+        run: |
+          python -m compileall -q app
+          python -c "from fastapi.testclient import TestClient; from app.main import app; client = TestClient(app); response = client.get('/'); assert response.status_code == 200; assert client.get('/static/app.js').status_code == 200; assert client.get('/static/styles.css').status_code == 200"
+
+      - name: Run automated tests
+        run: python -m pytest -q -rs
